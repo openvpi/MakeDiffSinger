@@ -8,10 +8,9 @@ import math
 from numbers import Real
 
 from .audio import audio_info
+from .backends.tifa_statistics import QUALITY_METRICS, statistics_session
 from .catalog import sample_dataset
 from .types import Annotation, BatchResult
-
-QUALITY_METRICS = ("agreement", "confidence", "determinacy", "monotonicity")
 
 
 @dataclass
@@ -62,61 +61,61 @@ def current_score(annotation, metric):
     return float(value), None
 
 
-def rank_quality(annotations):
-    """Rank records worst-first using TIFA prediction diagnostics."""
+def rank_quality(annotations, *, tifa_repo=None):
+    """Return TIFA's prediction diagnosis order for the eligible population."""
     annotations = list(annotations)
     sample_dataset(a.sample for a in annotations)
     records, unavailable = [], []
-    fields = ("num_skipped_tokens", *QUALITY_METRICS)
+    by_key = {}
     for annotation in annotations:
-        scores = []
-        for field in fields:
+        if annotation.key in by_key:
+            raise ValueError(f"Duplicate quality identifier: {annotation.key}")
+        by_key[annotation.key] = annotation
+        record = {"identifier": annotation.key}
+        for field in ("num_skipped_tokens", *QUALITY_METRICS):
             value, reason = current_score(annotation, field)
             if not reason and field == "num_skipped_tokens" and (value < 0 or not value.is_integer()):
                 reason = "quality_invalid"
             if reason:
                 unavailable.append({"key": annotation.key, "reason": reason})
                 break
-            scores.append(value)
+            record[field] = int(value) if field == "num_skipped_tokens" else value
         else:
-            records.append((annotation, scores))
+            records.append(record)
 
-    # Include skipped tokens in the worst-rank comparison with the self-check metrics.
-    ranks = []
-    for index, field in enumerate(fields):
-        ordered = sorted(records, key=lambda record: record[1][index], reverse=field == "num_skipped_tokens")
-        ranks.append({annotation.key: rank for rank, (annotation, _) in enumerate(ordered)})
-
-    def sort_key(record):
-        annotation, _ = record
-        metric_ranks = tuple(rank[annotation.key] for rank in ranks)
-        return min(metric_ranks), *metric_ranks
-
-    records.sort(key=sort_key)
-    return [annotation for annotation, _ in records], unavailable
+    keys = [r["identifier"] for r in records]
+    if len(keys) > 1:
+        order = statistics_session(tifa_repo).call("rank", metrics=records)
+        if len(order) != len(keys) or set(order) != set(keys):
+            raise RuntimeError("TIFA diagnosis identifiers differ from the quality population.")
+        keys = order
+    return [by_key[key] for key in keys], unavailable
 
 
-def rank_quality_groups(annotations, group_by):
+def rank_quality_groups(annotations, group_by, *, tifa_repo=None):
     groups = defaultdict(list)
     for annotation in annotations:
         group = getattr(annotation.sample, group_by) if group_by else None
         groups[group].append(annotation)
     for group, entries in groups.items():
-        ordered, unavailable = rank_quality(entries)
+        ordered, unavailable = rank_quality(entries, tifa_repo=tifa_repo)
         yield group, ordered, unavailable
 
 
-def select_quality(annotations, rule: QualityRule) -> Selected:
+def quality_cutoff(size, fraction):
+    return int(size * Decimal(str(fraction)))
+
+
+def select_quality(annotations, rule: QualityRule, *, tifa_repo=None) -> Selected:
     """Select the worst fraction by alignment quality rank within each group."""
     scope = annotations if isinstance(annotations, Selected) else Selected(list(annotations), [], {})
     sample_dataset(a.sample for a in scope.annotations)
     selected, excluded = [], list(scope.excluded)
     populations, selected_details = [], []
     eligible = 0
-    fraction = Decimal(str(rule.bottom_fraction))
-    for group, ordered, unavailable in rank_quality_groups(scope.annotations, rule.group_by):
+    for group, ordered, unavailable in rank_quality_groups(scope.annotations, rule.group_by, tifa_repo=tifa_repo):
         eligible += len(ordered)
-        cutoff = int(len(ordered) * fraction)
+        cutoff = quality_cutoff(len(ordered), rule.bottom_fraction)
         chosen = ordered[:cutoff]
         selected.extend(chosen)
         selected_details.extend({"key": a.key, "group": group, "rank": rank}
@@ -131,7 +130,7 @@ def select_quality(annotations, rule: QualityRule) -> Selected:
     })
 
 
-def select(annotations, criteria: Selection | None = None) -> Selected:
+def select(annotations, criteria: Selection | None = None, *, tifa_repo=None) -> Selected:
     criteria = criteria or Selection()
     annotations = list(annotations)
     sample_dataset(a.sample for a in annotations)
@@ -166,7 +165,7 @@ def select(annotations, criteria: Selection | None = None) -> Selected:
     if not criteria.drop_bottom_fraction:
         return Selected(kept, excluded, asdict(criteria), quality_removed=removed)
     rule = QualityRule(criteria.drop_bottom_fraction, group_by=criteria.percentile_group)
-    partition = select_quality(kept, rule)
+    partition = select_quality(kept, rule, tifa_repo=tifa_repo)
     excluded.extend({"key": a.key, "reason": "bottom_quality_fraction"} for a in partition.annotations)
     tail_keys = {a.key for a in partition.annotations}
     return Selected([a for a in kept if a.key not in tail_keys], excluded, asdict(criteria),

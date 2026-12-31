@@ -80,7 +80,7 @@ def _unique_row_names(items):
 
 
 def export_diffsinger(annotations, output, *, profiles=None, copy_audio=True, criteria=None, review_output=None,
-                      game_grid=None):
+                      game_grid=None, tifa_repo=None):
     if isinstance(annotations, Selected):
         if criteria is not None:
             raise ValueError("Pass selection criteria with the source annotations, or pass a Selected result.")
@@ -88,7 +88,7 @@ def export_diffsinger(annotations, output, *, profiles=None, copy_audio=True, cr
         sample_dataset(a.sample for a in source)
     else:
         source = list(annotations)
-        selected = select(source, criteria)
+        selected = select(source, criteria, tifa_repo=tifa_repo)
     speakers = {}
     for annotation in source:
         if annotation.sample.speaker and annotation.sample.speaker.casefold() != "unknown":

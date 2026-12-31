@@ -25,14 +25,15 @@ def execute(args):
     if args.plots and not args.output:
         raise ValueError("--plots requires an explicit --output directory.")
     annotations = load_annotations(args.input)
-    selected = select(annotations, criteria(args))
+    repo = get_resources(args).tifa_repo
+    selected = select(annotations, criteria(args), tifa_repo=repo)
     if args.output and args.output.resolve() == collection_root(args.input) / "04-quality":
         catalog = collection_root(args.input) / "03-annotations"
         if catalog.exists() and (args.input.resolve() != catalog or len(selected.annotations) != len(annotations)):
             raise ValueError("Use a separate statistics directory for a partial selection.")
-    report = annotation_report(selected, args.input, keep_input_order=bool(args.output))
+    report = annotation_report(selected, args.input, tifa_repo=repo)
     if args.output:
-        write_overview(report, args.output, tifa_repo=get_resources(args).repo("tifa"))
+        write_overview(report, args.output, tifa_repo=repo)
     publish_quality_exclusions(selected, args)
     return report, 0
 

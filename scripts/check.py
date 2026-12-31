@@ -23,8 +23,9 @@ def build_parser():
 
 
 def execute(args):
-    selected = select(load_annotations(args.input), criteria(args))
-    profiles = get_profiles(get_resources(args))
+    resources = get_resources(args)
+    selected = select(load_annotations(args.input), criteria(args), tifa_repo=resources.tifa_repo)
+    profiles = get_profiles(resources)
     reports = [{"key": a.key, "issues": [asdict(i) for i in validate(
         a, required=("texts", "words", "phones", "notes") if args.complete else (),
         profiles=profiles, check_audio=args.audio)]} for a in selected.annotations]

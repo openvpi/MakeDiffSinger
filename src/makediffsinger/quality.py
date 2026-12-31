@@ -3,21 +3,17 @@
 from collections import Counter
 from dataclasses import replace
 from pathlib import Path
-import json
-import os
 from shutil import copyfile
-import subprocess
-import sys
 from tempfile import TemporaryDirectory
 
 import numpy as np
 
-from .selection import QUALITY_METRICS, current_score, rank_quality, rank_quality_groups, select
-from .config import Resources
+from .selection import QUALITY_METRICS, current_score, quality_cutoff, rank_quality, rank_quality_groups, select
+from .backends.tifa_statistics import statistics_session
 from .catalog import sample_dataset
 
 
-def quality_summary(annotations, *, keep_input_order=False):
+def quality_summary(annotations, *, keep_input_order=False, tifa_repo=None):
     annotations = list(annotations)
     sample_dataset(a.sample for a in annotations)
     diagnosis = [{"identifier": annotation.key} for annotation in annotations]
@@ -48,31 +44,29 @@ def quality_summary(annotations, *, keep_input_order=False):
                 record[key] = int(value)
     skipped = [record["num_skipped_tokens"] for record in diagnosis if "num_skipped_tokens" in record]
     if not keep_input_order:
-        ranked, unavailable = rank_quality(annotations)
+        ranked, unavailable = rank_quality(annotations, tifa_repo=tifa_repo)
         records = {record["identifier"]: record for record in diagnosis}
         diagnosis = [records[a.key] for a in ranked] + [records[item["key"]] for item in unavailable]
     return {"sample_count": len(annotations), "metrics": metrics,
-            "diagnosis": diagnosis,
+            "diagnosis": diagnosis, "diagnosis_order": "input" if keep_input_order else "tifa",
             "pronunciations": [{"identifier": a.key, "words": a.quality["pronunciations"]} for a in annotations
                                if a.quality.get("pronunciations") and "quality" not in a.stale],
             "skipped_tokens": {"diagnosed_samples": len(skipped),
                                "affected_samples": sum(value > 0 for value in skipped), "total": sum(skipped)}}
 
 
-def quality_tail_summary(annotations, criteria, *, bands=10, preview_fraction=None):
+def quality_tail_summary(annotations, criteria, *, bands=10, preview_fraction=None, tifa_repo=None):
     """Summarize rank bands and optionally preview the normal exclusion rule."""
     if bands < 1:
         raise ValueError("The number of rank bands must be positive.")
     criteria = replace(criteria, drop_bottom_fraction=None)
     scope = select(annotations, criteria)
     fields = ("num_skipped_tokens", *QUALITY_METRICS)
-    preview = {}
-    if preview_fraction is not None and preview_fraction != 0:
-        trial = select(scope.annotations, replace(criteria, drop_bottom_fraction=preview_fraction, quality_exclusions={}))
-        preview = {item["group"]: item["selected"] for item in trial.details["quality_steps"][0]["groups"]}
+    if preview_fraction is not None and not 0 <= preview_fraction < 1:
+        raise ValueError("Preview fraction must be in [0, 1).")
 
     groups = []
-    for group, ranked, unavailable in rank_quality_groups(scope.annotations, criteria.percentile_group):
+    for group, ranked, unavailable in rank_quality_groups(scope.annotations, criteria.percentile_group, tifa_repo=tifa_repo):
         size = len(ranked)
         band_count = min(size, bands)
         rows = []
@@ -88,7 +82,7 @@ def quality_tail_summary(annotations, criteria, *, bands=10, preview_fraction=No
         result = {"group": group, "eligible": size,
                   "unavailable": dict(Counter(item["reason"] for item in unavailable)), "bands": rows}
         if preview_fraction is not None:
-            cutoff = preview.get(group, 0)
+            cutoff = quality_cutoff(size, preview_fraction)
             result["preview"] = {"ranked_excluded": cutoff,
                                  "unranked_retained": len(unavailable),
                                  "retained": size + len(unavailable) - cutoff}
@@ -117,14 +111,9 @@ def write_overview(report, output, *, plots=True, tifa_repo=None):
     names = ["diagnosis.json", "scores.json", *(f"{m}_{plot}.jpg" for m in QUALITY_METRICS
              for plot in ("histogram", "scatter"))]
     if records:
-        repo = Path(tifa_repo) if tifa_repo else Resources().repo("tifa")
-        worker = Path(__file__).parent / "backends/tifa_statistics.py"
         with TemporaryDirectory() as tmp:
-            result = subprocess.run([sys.executable, str(worker), tmp], cwd=repo,
-                                    input=json.dumps([records, scores], allow_nan=False).encode(),
-                                    env={**os.environ, "MPLBACKEND": "Agg"}, stderr=subprocess.PIPE)
-            if result.returncode:
-                raise RuntimeError(result.stderr.decode(errors="replace"))
+            statistics_session(tifa_repo).call("write_statistics", metrics=records, scores=scores, directory=Path(tmp),
+                                               ranked=quality.get("diagnosis_order") == "tifa", plots=plots)
             output.mkdir(parents=True, exist_ok=True)
             for name in names:
                 path = Path(tmp) / name

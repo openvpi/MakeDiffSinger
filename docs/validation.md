@@ -11,7 +11,7 @@ python -m pip install -e ".[dev]"
 python -m pytest -q
 ~~~
 
-The core tests cover annotation semantics, audio preparation, persistence and updates, conversion, and quality selection with small synthetic fixtures.
+The core tests cover annotation semantics, audio preparation, persistence and updates, conversion, and selection using the configured statistics callback. Native quality tests also need the initialized TIFA checkout and the inference dependencies. They use synthetic scores and require no model weights.
 
 When changing the Skill's runtime helper or source adapter, smoke-test the affected command with representative input. For runtime discovery, check both a working setup and a missing capability.
 

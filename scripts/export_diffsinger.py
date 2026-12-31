@@ -49,7 +49,8 @@ def execute(args):
         grid = {"sample_rate": features.get("audio_sample_rate", DEFAULT_GAME_GRID["sample_rate"]),
                 "hop_size": features.get("hop_size", DEFAULT_GAME_GRID["hop_size"])}
     result = export_diffsinger(annotations, args.output, profiles=get_profiles(resources), game_grid=grid,
-                              copy_audio=not args.no_audio, criteria=criteria(args), review_output=review)
+                              copy_audio=not args.no_audio, criteria=criteria(args), review_output=review,
+                              tifa_repo=resources.tifa_repo)
     summary = {"output": str(args.output), "samples": len(result["selected"]), "excluded": len(result["excluded"])}
     if args.drop_bottom_fraction is not None or args.exclude_quality:
         info = {"fraction": args.drop_bottom_fraction or 0.0, "group_by": args.percentile_group,

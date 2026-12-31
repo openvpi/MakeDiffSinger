@@ -14,7 +14,9 @@ class BackendSession:
     def __init__(self, backend: str, resources: Resources, runtime: Runtime | None = None, options=None):
         self.backend, self.resources = backend, resources
         self.runtime = runtime or Runtime()
-        self.options = options or (AlignmentOptions() if backend == "tifa" else NoteOptions())
+        self.options = options
+        if options is None and backend in {"tifa", "game"}:
+            self.options = AlignmentOptions() if backend == "tifa" else NoteOptions()
         self.process = None
         self.info = {}
         self._lock = threading.Lock()
@@ -28,10 +30,15 @@ class BackendSession:
             if self.process.poll() is not None:
                 raise ResourceError(f"The {self.backend} worker has exited.")
             return self
-        repo = self.resources.repo(self.backend)
-        if not (repo / "inference" / "api.py").is_file():
-            raise ResourceError(f"Missing {self.backend} submodule at {repo}; run git submodule update --init --recursive.")
+        statistics = self.backend == "tifa_statistics"
+        name = "tifa" if statistics else self.backend
+        repo = self.resources.repo(name)
+        entry = "callbacks.py" if statistics else "api.py"
+        if not (repo / "inference" / entry).is_file():
+            raise ResourceError(f"Missing {name} submodule at {repo}; run git submodule update --init --recursive.")
         env = dict(os.environ, PYTHONUNBUFFERED="1", PYTHONDONTWRITEBYTECODE="1")
+        if statistics:
+            env["MPLBACKEND"] = "Agg"
         self.process = subprocess.Popen(
             [sys.executable, "-u", "-m", "makediffsinger.backends.worker", self.backend, str(repo)],
             stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=None, env=env,

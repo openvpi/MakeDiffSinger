@@ -1,4 +1,5 @@
 from copy import deepcopy
+from importlib.util import find_spec
 from io import BytesIO
 import json
 from pathlib import Path
@@ -13,9 +14,18 @@ from makediffsinger.review import make_pending_review_pack, make_review_pack, sy
 from makediffsinger.quality import quality_summary, write_overview
 from makediffsinger.backends import protocol
 from makediffsinger.backends.tifa_statistics import pronunciation_records
-from makediffsinger.selection import QualityRule, Selection, select, select_quality
+from makediffsinger.selection import QUALITY_METRICS, QualityRule, Selection, rank_quality, select, select_quality
 from makediffsinger.storage import write_annotations
-from makediffsinger.types import AudioSource, Issue, Outcome, Transcript
+from makediffsinger.types import AudioSource, Issue, Outcome, ResourceError, Transcript
+
+
+@pytest.fixture
+def tifa_repo():
+    repo = Path(__file__).resolve().parents[1] / "external" / "TIFA"
+    if not (repo / "inference/callbacks.py").is_file() or not all(
+            find_spec(name) for name in ("lightning", "g2pflow", "matplotlib", "torch")):
+        pytest.skip("Native ranking requires TIFA and its inference dependencies.")
+    return repo
 
 
 def scored(annotation, values):
@@ -28,7 +38,65 @@ def scored(annotation, values):
     return items
 
 
-def test_report_review_and_exclusion_use_tifa_diagnosis_order(annotation):
+def test_configured_callback_order_is_used_verbatim(tmp_path, annotation, capsys):
+    # A deliberately distinctive order verifies that no local sort runs before
+    # or after the configured callback. This test needs no inference packages.
+    package = tmp_path / "configured" / "inference"
+    package.mkdir(parents=True)
+    (package / "__init__.py").touch()
+    (package / "callbacks.py").write_text("""
+import json
+
+class StatisticsCallback:
+    def __init__(self, save_dir):
+        self.output = save_dir / "diagnosis.json"
+
+    def on_predict_end(self, trainer, module):
+        rows = self._metric_records
+        assert [r["identifier"].split("/")[-1] for r in rows] == ["clip_0", "clip_1", "clip_2"]
+        assert [r["num_skipped_tokens"] for r in rows] == [2, 0, 0]
+        assert all(set(r) == {"identifier", "num_skipped_tokens", "agreement", "confidence",
+                              "determinacy", "monotonicity"} for r in rows)
+        self.output.write_text(json.dumps([rows[1], rows[2], rows[0]]), encoding="utf-8")
+""", encoding="utf-8")
+    config = tmp_path / "resources.json"
+    config.write_text('{"tifa_repo":"configured"}', encoding="utf-8")
+    items = scored(annotation, [.2, .5, .1, None])
+    items[0].quality["num_skipped_tokens"] = 2
+    items[0].quality["num_frames"] = 50
+    assets = tmp_path / "assets"
+    for item in items:
+        write_annotations(item, assets)
+    assert tail_main([str(assets), "--resources", str(config), "--preview-fraction", ".5"]) == 0
+    preview = json.loads(capsys.readouterr().out)["groups"][0]["preview"]
+    assert preview["last_excluded"]["key"] == items[1].key
+    assert preview["first_retained"]["key"] == items[2].key
+    ranked, missing = rank_quality(items, tifa_repo=package.parent)
+    assert ranked == [items[1], items[2], items[0]]
+    assert missing == [{"key": items[3].key, "reason": "quality_missing"}]
+    assert review_main([str(assets), "--tifa-repo", str(package.parent), "--bottom-fraction", ".5",
+                        "--output", str(tmp_path / "review")]) == 0
+    assert json.loads(capsys.readouterr().out)["samples"] == [items[1].key]
+
+
+def test_no_local_ranking_fallback_or_worker_for_unranked_items(tmp_path, annotation):
+    items = scored(annotation, [.4, .3, .2, .5, None])
+    missing = tmp_path / "missing"
+    with pytest.raises(ResourceError, match="tifa"):
+        rank_quality(items, tifa_repo=missing)
+    with pytest.raises(ValueError, match="Duplicate quality identifier"):
+        rank_quality([items[0], items[0]], tifa_repo=missing)
+    items[0].stale = ["quality"]
+    for item, value in zip(items[1:4], (-1, .5, True)):
+        item.quality["num_skipped_tokens"] = value
+    ranked, reasons = rank_quality(items, tifa_repo=missing)
+    assert ranked == []
+    assert [x["reason"] for x in reasons] == ["quality_outdated", *["quality_invalid"] * 3, "quality_missing"]
+    assert select(items, Selection(drop_bottom_fraction=.5), tifa_repo=missing).annotations == items
+    assert quality_summary(items, keep_input_order=True, tifa_repo=missing)["sample_count"] == len(items)
+
+
+def test_report_review_and_exclusion_use_tifa_diagnosis_order(annotation, tifa_repo):
     items = scored(annotation, [-.4, .9, .4, .7, None, float("nan"), -.9, .7])
     for item in items[:4]:
         score = item.quality["confidence"]
@@ -40,15 +108,45 @@ def test_report_review_and_exclusion_use_tifa_diagnosis_order(annotation):
     diagnosis = quality_summary(items)["diagnosis"]
     review = select_quality(items, QualityRule(bottom_fraction=.5))
     retained = select(items, Selection(drop_bottom_fraction=.5))
-    assert [r["identifier"] for r in diagnosis[:4]] == [items[i].key for i in (1, 0, 3, 2)]
-    assert [a.sample.id for a in review.annotations] == ["clip_1", "clip_0"]
-    assert [a.sample.id for a in retained.annotations] == [f"clip_{i}" for i in range(2, 8)]
+    assert [r["identifier"] for r in diagnosis[:4]] == [items[i].key for i in (1, 3, 0, 2)]
+    assert [a.sample.id for a in review.annotations] == ["clip_1", "clip_3"]
+    assert [a.sample.id for a in retained.annotations] == [f"clip_{i}" for i in (0, 2, 4, 5, 6, 7)]
     assert review.details["eligible"] == 4 and review.details["unavailable"] == 4
     assert {x["reason"] for x in review.excluded} >= {"quality_missing", "quality_invalid", "quality_outdated"}
     assert {x["reason"] for x in retained.excluded} == {"bottom_quality_fraction"}
 
 
-def test_grouped_fraction_has_no_minimum_quota_and_stable_ties(annotation):
+def test_zero_skips_cannot_promote_a_good_first_sample(annotation, tifa_repo):
+    items = scored(annotation, [.95, .05, .7])
+    for item in items:
+        item.quality.update(dict.fromkeys(QUALITY_METRICS, item.quality["confidence"]))
+    for rows in (items, items[::-1]):
+        ranked, unavailable = rank_quality(rows)
+        assert ranked == [items[1], items[2], items[0]] and not unavailable
+
+
+def test_write_overview_uses_one_native_pass_even_with_ties(tmp_path, annotation, tifa_repo):
+    # This input changes order if the native callback runs twice.
+    items = scored(annotation, [0, 0, 0])
+    for item, values in zip(items, [(.3, .1, 0., .3), (.3, .2, .1, 0.), (.1, .1, 0., .1)]):
+        item.quality.update(zip(QUALITY_METRICS, values))
+    expected = [items[i].key for i in (2, 0, 1)]
+    for sparse in (False, True):
+        if sparse:
+            partial = deepcopy(items[0])
+            partial.sample.id = "partial"
+            del partial.quality["monotonicity"]
+            items.insert(0, partial)
+            expected.append(partial.key)
+        for keep in (True, False):
+            report = {"quality": quality_summary(items, keep_input_order=keep)}
+            write_overview(report, tmp_path, plots=False)
+            data = json.loads((tmp_path / "diagnosis.json").read_text(encoding="utf-8"))
+            assert [r["identifier"] for r in data] == expected
+            assert not list(tmp_path.glob("*.jpg"))
+
+
+def test_grouped_fraction_has_no_minimum_quota_and_stable_ties(annotation, tifa_repo):
     items = scored(annotation, [.5, .5, .1])
     for item, subset in zip(items, ("a", "a", "b")):
         item.sample.subset = subset
@@ -57,13 +155,14 @@ def test_grouped_fraction_has_no_minimum_quota_and_stable_ties(annotation):
     assert next(g for g in grouped.details["groups"] if g["group"] == "b")["selected"] == 0
 
 
-def test_quality_fraction_floors_the_requested_decimal_fraction(annotation):
+def test_quality_fraction_floors_the_requested_decimal_fraction(annotation, tifa_repo):
     items = scored(annotation, [0.3] * 100)
     selected = select_quality(items, QualityRule(bottom_fraction=.29))
     assert len(selected.annotations) == 29
 
 
-def test_quality_tail_preview_matches_applied_scope_and_leaves_assets_intact(tmp_path, annotation, profiles, capsys, monkeypatch):
+def test_quality_tail_preview_matches_applied_scope_and_leaves_assets_intact(
+        tmp_path, annotation, profiles, capsys, monkeypatch, tifa_repo):
     items = scored(annotation, [-.4, .3, .9, None, .2, -.8])
     for item, subset in zip(items, ("a", "a", "a", "a", "b", "other")):
         item.sample.subset = subset
@@ -105,7 +204,7 @@ def test_quality_tail_preview_matches_applied_scope_and_leaves_assets_intact(tmp
     assert {path: path.read_bytes() for path in assets.rglob("*") if path.is_file()} == original
 
 
-def test_quality_review_tracks_exact_exclusions_with_existing_pending_audio(tmp_path, annotation):
+def test_quality_review_tracks_exact_exclusions_with_existing_pending_audio(tmp_path, annotation, tifa_repo):
     items = scored(annotation, [-.8, .2, .8, .9])
     first, manual = items[:2]
     review = tmp_path / "05-review-and-decisions"
@@ -135,7 +234,7 @@ def test_quality_review_tracks_exact_exclusions_with_existing_pending_audio(tmp_
     assert edited.read_text() == "human edit" and pending_audio.is_file()
 
 
-def test_report_preserves_negative_scores_and_never_copies_samples(tmp_path, annotation, capsys):
+def test_report_preserves_negative_scores_and_never_copies_samples(tmp_path, annotation, capsys, tifa_repo):
     items = scored(annotation, [-.4, .4, None, .9])
     items[-1].stale = ["quality"]
     assets, output = tmp_path / "assets", tmp_path / "overview"
@@ -189,7 +288,7 @@ def test_pending_review_pack_keeps_audio_and_reason_without_a_textgrid(tmp_path,
     assert json.loads((output / "pending.json").read_text()) == result
 
 
-def test_diagnosis_preserves_score_frame_pairs_and_excludes_unusable_scores(annotation):
+def test_diagnosis_preserves_score_frame_pairs_and_excludes_unusable_scores(annotation, tifa_repo):
     items = scored(annotation, [-.5, .5, .5, 1, None, float("inf"), .9])
     for index, item in enumerate(items):
         item.quality["num_frames"] = 100 + index
@@ -220,19 +319,14 @@ def test_pronunciation_scores_cross_worker_boundary_without_upstream_classes():
     assert alternatives[1]["score"] == float("-inf")
 
 
-def test_overview_writes_native_tifa_histograms_and_frame_scatter(tmp_path, annotation):
-    pytest.importorskip("lightning")
-    pytest.importorskip("g2pflow")
-    repo = Path(__file__).resolve().parents[1] / "external" / "TIFA"
-    if not (repo / "lib/plot.py").is_file():
-        pytest.skip("TIFA plotting source is not initialized.")
+def test_overview_writes_native_tifa_histograms_and_frame_scatter(tmp_path, annotation, tifa_repo):
     items = scored(annotation, [-.5, 0, .5, 1] * 8)
     for index, item in enumerate(items):
         item.quality["agreement"] = 1.
         item.quality["num_frames"] = 100 + index
         item.quality["num_tokens"] = 12
     report = {"quality": quality_summary(items)}
-    write_overview(report, tmp_path / "overview", plots=True, tifa_repo=repo)
+    write_overview(report, tmp_path / "overview", plots=True, tifa_repo=tifa_repo)
     assert {path.name for path in (tmp_path / "overview").iterdir()} == {
         "diagnosis.json", "scores.json", *(m + suffix for m in ("confidence", "agreement", "determinacy", "monotonicity")
                                          for suffix in ("_histogram.jpg", "_scatter.jpg"))}

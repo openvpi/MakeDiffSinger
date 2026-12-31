@@ -14,6 +14,9 @@ def initialize(backend, request):
     if backend == "tifa":
         from .tifa import TifaAdapter
         return TifaAdapter(**request)
+    if backend == "tifa_statistics":
+        from .tifa_statistics import StatisticsAdapter
+        return StatisticsAdapter(request["runtime"])
     if backend == "game":
         from .game import GameAdapter
         return GameAdapter(**request)
@@ -21,7 +24,8 @@ def initialize(backend, request):
 
 
 def invoke(adapter, operation, request):
-    if adapter is None or operation not in {"preflight", "align", "annotate", "pronunciations", "fuse_lyrics"}:
+    if adapter is None or operation not in {"preflight", "align", "annotate", "pronunciations", "fuse_lyrics",
+                                            "rank", "write_statistics"}:
         raise ValueError(f"Unsupported operation: {operation}")
     return getattr(adapter, operation)(**request)
 

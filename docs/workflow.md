@@ -132,9 +132,11 @@ See the [DiffSinger compilation contract](annotations.md#diffsinger-compilation)
 
 The [quality report command](../README.md#check-quality-and-select-samples) summarizes alignment metrics and their distributions, with missing, invalid, and stale diagnostics counted separately.
 
-With `--output`, the command uses the installed inference environment and the upstream TIFA statistics writer. It publishes `diagnosis.json`, `scores.json`, and a histogram and frame-count scatter plot for each of agreement, confidence, determinacy and monotonicity. Complete current measurements are required. If the same population already has TIFA `--stat` outputs, copy its `statistics/` contents directly. The terminal report counts incomplete or stale measurements. Use `--resources` or `--tifa-repo` to select the checkout.
+Ranking and report generation use the initialized TIFA checkout and its inference dependencies. An isolated worker runs TIFA's `StatisticsCallback` on saved diagnostics without loading model weights or processing audio. Use `--resources` or `--tifa-repo` to select the checkout. Keep the same checkout, input order, scope and grouping for previews and final selections.
 
-The delivered diagnosis uses the upstream writer's order. Quality-tail selection ranks samples by their worst rank across five metrics. Ties compare the ranks for skipped-phone count, agreement, confidence, determinacy and monotonicity in sequence. More skipped phones and lower alignment scores rank worse. Equal metric values retain input order.
+Reports, review selection and training exclusions follow TIFA's prediction diagnosis order. The pinned TIFA version puts higher skipped-phone counts first. For equal counts, it compares the worst rank among agreement, confidence, determinacy and monotonicity, then the four ranks in that order. TIFA assigns individual ranks to equal scores in input order. MakeDiffSinger preserves this behavior. Only samples with all four current scores and a valid skipped-phone count participate in the ranked population.
+
+With `--output`, the command writes `diagnosis.json`, `scores.json` and histograms for the available measurements. Scatter plots also require paired frame counts. Incomplete measurements appear after the ranked records. If the same population already has TIFA `--stat` outputs, copy its `statistics/` contents directly.
 
 ### Inspect and preview quality-tail exclusion
 

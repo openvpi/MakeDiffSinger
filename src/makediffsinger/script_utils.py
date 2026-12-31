@@ -19,9 +19,12 @@ from .storage import load_problems, save_result
 from .types import ResourceError
 
 
-def add_resources(parser):
+def add_resources(parser, *, statistics_only=False):
     parser.add_argument("--resources", type=Path, help="JSON resource references; paths are relative to this file.")
-    for name in ("tifa-model", "ved-model", "game-model", "g2p-config", "tifa-repo", "game-repo"):
+    parser.add_argument("--tifa-repo")
+    if statistics_only:
+        return
+    for name in ("tifa-model", "ved-model", "game-model", "g2p-config", "game-repo"):
         parser.add_argument("--" + name)
     parser.add_argument("--dictionary", action="append", default=[], metavar="LANG=FILE")
     parser.add_argument("--phone-classes", action="append", default=[], metavar="LANG=FILE")
@@ -93,8 +96,8 @@ def get_resources(args):
     for name in ("tifa_model", "ved_model", "game_model", "g2p_config", "tifa_repo", "game_repo"):
         if getattr(args, name, None):
             setattr(resources, name, str(Path(getattr(args, name)).resolve()))
-    resources.dictionaries.update({key: str(Path(value).resolve()) for key, value in mapping(args.dictionary).items()})
-    resources.phone_classes.update({key: str(Path(value).resolve()) for key, value in mapping(args.phone_classes).items()})
+    for name, target in (("dictionary", resources.dictionaries), ("phone_classes", resources.phone_classes)):
+        target.update({k: str(Path(v).resolve()) for k, v in mapping(getattr(args, name, [])).items()})
     if getattr(args, "no_ved", False):
         resources.ved_model = None
     return resources
@@ -162,8 +165,9 @@ def save(result, args, *, archive_fa=False):
     return {**summarize(result), "storage": storage}, 2 if result.problems else 0
 
 
-def annotation_report(selected, root, *, keep_input_order=False):
-    return {"assets": summarize(selected.annotations), "quality": quality_summary(selected.annotations, keep_input_order=keep_input_order),
+def annotation_report(selected, root, *, keep_input_order=False, tifa_repo=None):
+    quality = quality_summary(selected.annotations, keep_input_order=keep_input_order, tifa_repo=tifa_repo)
+    return {"assets": summarize(selected.annotations), "quality": quality,
             "criteria": selected.criteria, "excluded": selected.excluded,
             "last_attempt_problems": [{"key": o.sample.key, "status": o.status,
                                        "issues": [asdict(i) for i in o.issues]}

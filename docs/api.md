@@ -68,6 +68,8 @@ Keep custom source metadata as ordinary JSON data: string-keyed dictionaries, li
 
 `quality_summary(annotations)` aggregates current self-check metrics and orders per-sample records by the [quality ranking](workflow.md#quality-overview). Original score/frame-count pairs and finite negative values are preserved. Missing, invalid, and stale scores are omitted from those records and counted separately in the summary.
 
+Use an initialized TIFA checkout and the inference dependencies for ranking. No model weights are needed. Supply `tifa_repo` to `quality_summary`, `select_quality`, `select`, or `export_diffsinger` to use a specific checkout. Plain filtering and `quality_summary(annotations, keep_input_order=True)` work without starting TIFA. The summary's `diagnosis_order` records whether TIFA has already ordered the results so that writing the report preserves ties.
+
 `write_overview(report, output)` publishes current measurements and collected pronunciation scores using the native statistics tools. Each histogram uses the available values for that metric. Scatter plots require paired frame counts. The function returns the number of measured samples. Use an initialized TIFA checkout and the inference environment. Pass `tifa_repo` for a configured checkout.
 
 ~~~python

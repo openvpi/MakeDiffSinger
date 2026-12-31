@@ -3,7 +3,7 @@
 import argparse
 from pathlib import Path
 
-from makediffsinger.script_utils import (add_output, add_runtime, add_selection, criteria, pipeline,
+from makediffsinger.script_utils import (add_output, add_runtime, add_selection, criteria, get_resources, pipeline,
                                          publish_quality_exclusions, run, save)
 from makediffsinger.selection import select
 from makediffsinger.storage import load_annotations
@@ -21,7 +21,7 @@ def build_parser():
 
 
 def execute(args):
-    selected = select(load_annotations(args.input), criteria(args))
+    selected = select(load_annotations(args.input), criteria(args), tifa_repo=get_resources(args).tifa_repo)
     publish_quality_exclusions(selected, args)
     if not selected.annotations:
         if selected.quality_removed:
