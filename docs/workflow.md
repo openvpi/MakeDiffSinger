@@ -147,7 +147,23 @@ python scripts/quality_tail.py outputs/03-annotations
 python scripts/quality_tail.py outputs/03-annotations --percentile-group subset --preview-fraction FRACTION
 ~~~
 
-Preview reports the ranked exclusions, unranked samples retained by the tail rule, retained counts, and boundary samples. It creates no output files. To apply the fraction, pass `--drop-bottom-fraction FRACTION` to the relevant operation with the same scope and grouping. Each group excludes `floor(eligible_count * fraction)` ranked samples. An explicit zero clears prior ranked exclusions in the current scope.
+Fraction preview reports the ranked exclusions, unranked samples retained by the tail rule, retained counts, and boundary samples. To apply the fraction, pass `--drop-bottom-fraction FRACTION` to the relevant operation with the same scope and grouping. Each group excludes `floor(eligible_count * fraction)` ranked samples. An explicit zero clears prior ranked exclusions in the current scope.
+
+### Independent metric tails
+
+Use independent cutoffs to review unusually low scores anywhere in the TIFA ranking. Within each group, the tool sorts agreement, confidence, determinacy and monotonicity separately. A sample passes if it meets **every** active lower bound. Equality passes. A sample failing several bounds appears once, with all failed scores and its native TIFA rank. Skipped-phone counts still affect that rank. Samples without a complete current diagnosis remain outside the comparison and pass this filter.
+
+~~~bash
+python scripts/quality_tail.py outputs/03-annotations --percentile-group speaker --preview-metric-tails > preview.json
+python scripts/review_pack.py outputs/03-annotations --group-by speaker --metric-tails preview.json --output review
+python scripts/export_diffsinger.py outputs/03-annotations --percentile-group speaker --drop-metric-tails preview.json --output training
+~~~
+
+Inspect each group's `metric_evidence`, `cutoffs` and `preview.selected`. A null cutoff leaves that metric inactive. You can edit any of the four cutoffs, then rerun the preview with `--preview-metric-tails preview.json`. The tool recomputes decisions from current scores. Keep the same filters, explicit exclusions and grouping. A changed eligible population or diagnostic value invalidates the saved preview.
+
+Without a file these options estimate cutoffs. By default, a group needs eight eligible samples. For each metric let Q1, Q2 and Q3 be the linearly interpolated quartiles and IQR be Q3 minus Q1. The tool looks for adjacent distinct values whose lower value lies below Q1 − 1.5 × IQR and at least twice the minimum gap below Q2. The gap must be at least the larger of IQR / 4 and the configured minimum (default 0.01). The largest qualifying gap gives the cutoff at its midpoint. Equal gaps favor the shorter tail. With no such gap the tool leaves the metric inactive. These are review heuristics. They do not imply an annotation is wrong.
+
+To tune the automatic suggestions, supply a policy JSON file such as `{"min_samples":12,"min_gaps":{"confidence":0.03}}` instead of a preview. Use either independent cutoffs or a fixed bottom fraction for one selection.
 
 Use repeatable `--exclude-quality KEY REASON` for individual completed annotations with a known defect. These exact keys are excluded before ranking. When a quality filter is applied, each excluded clip's WAV and TextGrid are delivered with its reason in `05-review-and-decisions/quality-review.md`, including for CSV-only training exports. Use `--review-output DIR` for a separate review destination. Unresolved clips and their available evidence remain in `review.md`.
 

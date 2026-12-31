@@ -45,7 +45,10 @@ def make_review_pack(selected: Selected, output):
         write_textgrid(annotation, directory / (annotation.sample.id + ".TextGrid"))
     manifest = {"samples": [a.key for a in selected.annotations], "criteria": selected.criteria,
                 "selection_details": selected.details, "excluded": selected.excluded}
-    write_json(output / "review-samples.json", {"samples": manifest["samples"], "criteria": selected.criteria})
+    saved = {"samples": manifest["samples"], "criteria": selected.criteria}
+    if selected.criteria.get("quality", {}).get("metric_tails") is not None:
+        saved["selection_details"] = selected.details
+    write_json(output / "review-samples.json", saved)
     return manifest
 
 
@@ -261,8 +264,11 @@ def sync_quality_review(selected: Selected, output):
                 wav = replay_audio(item.sample.audio, base / (item.sample.id + ".wav"))
                 grid = base / (item.sample.id + ".TextGrid")
                 write_textgrid(item, grid)
-                rows.append({"key": item.key, "reason": entry["reason"], "reasons": [reason], "stages": ["quality"],
-                             "audio": wav.relative_to(staging).as_posix(), "annotation": grid.relative_to(staging).as_posix()})
+                row = {"key": item.key, "reason": entry["reason"], "reasons": [reason], "stages": ["quality"],
+                       "audio": wav.relative_to(staging).as_posix(), "annotation": grid.relative_to(staging).as_posix()}
+                if entry["reason"] == "metric_tail":
+                    row.update({field: entry[field] for field in ("group", "rank", "failed_metrics")})
+                rows.append(row)
             obsolete = _replace_attachments(output, staging, rows, replaced, "quality")
             rows = untouched + rows
             if rows:

@@ -7,6 +7,7 @@ from .audio import audio_info
 from .config import AlignmentOptions, NoteOptions, Resources, Runtime
 from .importers import import_annotations, import_intervals, import_transcriptions
 from .inputs import discover_pairs, inspect_dataset
+from .metric_tails import MetricTails
 from .phonology import PhoneProfiles, current_phone_counts, derive_syllables
 from .reannotation import apply_annotation_updates, plan_reannotation
 from .selection import QualityRule, Selection, select, select_quality, summarize
@@ -16,7 +17,7 @@ from .validation import validate
 from .exporters.diffsinger import export_diffsinger
 from .slicing import plan_slices, replay_slices
 from .review import make_review_pack
-from .quality import quality_summary, write_overview
+from .quality import quality_summary, quality_tail_summary, write_overview
 
 
 def _unique(samples):

@@ -10,16 +10,22 @@ from numbers import Real
 from .audio import audio_info
 from .backends.tifa_statistics import QUALITY_METRICS, statistics_session
 from .catalog import sample_dataset
+from .metric_tails import MetricTails, metric_groups
 from .types import Annotation, BatchResult
 
 
 @dataclass
 class QualityRule:
-    bottom_fraction: float
+    bottom_fraction: float | None = None
     group_by: str | None = None
+    metric_tails: MetricTails | None = None
 
     def __post_init__(self):
-        if not 0 < self.bottom_fraction <= 1:
+        if (self.bottom_fraction is None) == (self.metric_tails is None):
+            raise ValueError("Choose either a bottom fraction or independent metric tails.")
+        if self.metric_tails is not None and not isinstance(self.metric_tails, MetricTails):
+            raise ValueError("metric_tails requires a MetricTails policy.")
+        if self.bottom_fraction is not None and not 0 < self.bottom_fraction <= 1:
             raise ValueError("The review fraction must be in (0, 1].")
         if self.group_by not in {None, "speaker", "subset", "language"}:
             raise ValueError("group_by must be speaker, subset, language, or null.")
@@ -35,6 +41,7 @@ class Selection:
     drop_bottom_fraction: float | None = None
     percentile_group: str | None = None
     quality_exclusions: dict[str, str] = field(default_factory=dict)
+    drop_metric_tails: MetricTails | None = None
 
 
 @dataclass
@@ -47,7 +54,8 @@ class Selected:
 
     @property
     def quality_filter_applied(self):
-        return self.criteria.get("drop_bottom_fraction") is not None or bool(self.criteria.get("quality_exclusions"))
+        return (self.criteria.get("drop_bottom_fraction") is not None
+                or self.criteria.get("drop_metric_tails") is not None or bool(self.criteria.get("quality_exclusions")))
 
 
 def current_score(annotation, metric):
@@ -106,23 +114,38 @@ def quality_cutoff(size, fraction):
     return int(size * Decimal(str(fraction)))
 
 
+def quality_groups(annotations, group_by, metric_tails=None, *, tifa_repo=None):
+    ranked = rank_quality_groups(annotations, group_by, tifa_repo=tifa_repo)
+    if metric_tails is not None:
+        yield from metric_groups(metric_tails, group_by, ranked)
+    else:
+        for group, ordered, unavailable in ranked:
+            yield group, ordered, unavailable, None, {}
+
+
 def select_quality(annotations, rule: QualityRule, *, tifa_repo=None) -> Selected:
-    """Select the worst fraction by alignment quality rank within each group."""
+    """Return review candidates in TIFA order, retaining their original ranks."""
     scope = annotations if isinstance(annotations, Selected) else Selected(list(annotations), [], {})
     sample_dataset(a.sample for a in scope.annotations)
     selected, excluded = [], list(scope.excluded)
     populations, selected_details = [], []
     eligible = 0
-    for group, ordered, unavailable in rank_quality_groups(scope.annotations, rule.group_by, tifa_repo=tifa_repo):
+    groups = quality_groups(scope.annotations, rule.group_by, rule.metric_tails, tifa_repo=tifa_repo)
+    for group, ordered, unavailable, failures, details in groups:
         eligible += len(ordered)
-        cutoff = quality_cutoff(len(ordered), rule.bottom_fraction)
-        chosen = ordered[:cutoff]
-        selected.extend(chosen)
-        selected_details.extend({"key": a.key, "group": group, "rank": rank}
-                                for rank, a in enumerate(chosen, 1))
         excluded.extend(unavailable)
-        excluded.extend({"key": a.key, "reason": "outside_quality_rule"} for a in ordered[cutoff:])
-        populations.append({"group": group, "eligible": len(ordered), "selected": len(chosen)})
+        count = quality_cutoff(len(ordered), rule.bottom_fraction) if failures is None else len(failures)
+        for rank, item in enumerate(ordered, 1):
+            flagged = rank <= count if failures is None else item.key in failures
+            if not flagged:
+                excluded.append({"key": item.key, "reason": "outside_quality_rule"})
+                continue
+            selected.append(item)
+            record = {"key": item.key, "group": group, "rank": rank}
+            if failures is not None:
+                record["failed_metrics"] = failures[item.key]
+            selected_details.append(record)
+        populations.append({"group": group, "eligible": len(ordered), "selected": count, **details})
     return Selected(selected, excluded, {"scope": scope.criteria, "quality": asdict(rule)}, {
         "population": len(scope.annotations), "eligible": eligible,
         "unavailable": len(scope.annotations) - eligible, "groups": populations,
@@ -134,6 +157,8 @@ def select(annotations, criteria: Selection | None = None, *, tifa_repo=None) ->
     criteria = criteria or Selection()
     annotations = list(annotations)
     sample_dataset(a.sample for a in annotations)
+    if criteria.drop_bottom_fraction is not None and criteria.drop_metric_tails is not None:
+        raise ValueError("Choose either a bottom fraction or independent metric tails.")
     if criteria.drop_bottom_fraction is not None and not 0 <= criteria.drop_bottom_fraction < 1:
         raise ValueError("drop_bottom_fraction must be in [0, 1).")
     if criteria.percentile_group not in {None, "speaker", "subset", "language"}:
@@ -162,11 +187,19 @@ def select(annotations, criteria: Selection | None = None, *, tifa_repo=None) ->
             removed.append(annotation)
         else:
             kept.append(annotation)
-    if not criteria.drop_bottom_fraction:
+    if not criteria.drop_bottom_fraction and criteria.drop_metric_tails is None:
         return Selected(kept, excluded, asdict(criteria), quality_removed=removed)
-    rule = QualityRule(criteria.drop_bottom_fraction, group_by=criteria.percentile_group)
+    rule = QualityRule(criteria.drop_bottom_fraction, group_by=criteria.percentile_group,
+                       metric_tails=criteria.drop_metric_tails)
     partition = select_quality(kept, rule, tifa_repo=tifa_repo)
-    excluded.extend({"key": a.key, "reason": "bottom_quality_fraction"} for a in partition.annotations)
+    if rule.metric_tails is None:
+        excluded.extend({"key": a.key, "reason": "bottom_quality_fraction"} for a in partition.annotations)
+    else:
+        limits = {r["group"]: r["cutoffs"] for r in partition.details["groups"]}
+        for row in partition.details["selected"]:
+            failed = row["failed_metrics"]
+            detail = ", ".join(f"{m} {value} < {limits[row['group']][m]}" for m, value in failed.items())
+            excluded.append({**row, "reason": "metric_tail", "detail": detail})
     tail_keys = {a.key for a in partition.annotations}
     return Selected([a for a in kept if a.key not in tail_keys], excluded, asdict(criteria),
                     {"quality_steps": [{"rule": asdict(rule), **partition.details}]}, removed + partition.annotations)

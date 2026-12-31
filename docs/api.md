@@ -81,6 +81,20 @@ write_overview(report, "outputs/04-quality")
 
 Use `select` for an explicit sample scope. `select_quality(scope, QualityRule(bottom_fraction=review_fraction))` returns the requested fraction in worst-first order. Use `group_by` to rank existing groups separately. `Selection(drop_bottom_fraction=drop_fraction, percentile_group=group)` applies the same partition for exclusion. Supply a fraction explicitly when a quality rule is requested.
 
+For [independent score cutoffs](workflow.md#independent-metric-tails), preview the group statistics and reuse the reviewed boundaries. Both selections keep the original TIFA ranks in their details.
+
+~~~python
+from dataclasses import replace
+from makediffsinger.api import MetricTails, QualityRule, Selection, quality_tail_summary, select, select_quality
+
+scope = Selection(percentile_group="speaker")
+report = quality_tail_summary(annotations, scope, preview_metric_tails=MetricTails())
+# Inspect or edit report["groups"][i]["cutoffs"] before applying.
+policy = MetricTails.from_preview(report, group_by="speaker")
+review = select_quality(select(annotations, scope), QualityRule(group_by="speaker", metric_tails=policy))
+training = select(annotations, replace(scope, drop_metric_tails=policy))
+~~~
+
 make_review_pack(selected, output) accepts a Selected result and exports exactly those items.
 
 For an applied quality filter, use `Selection.quality_exclusions` to map individual sample keys to reasons, alongside any ranked fraction. `export_diffsinger` publishes the exact removed samples for review. A custom operation applying a `Selected` result calls `makediffsinger.review.sync_quality_review(selected, review_dir)`. Statistical inspection and preview use the pure selection functions.

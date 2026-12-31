@@ -10,6 +10,7 @@ from .api import Pipeline
 from .catalog import collection_root, dataset_root
 from .config import AlignmentOptions, NoteOptions, Resources, Runtime
 from .inputs import discover_pairs
+from .metric_tails import MetricTails
 from .phonology import PhoneProfiles
 from .processing_notes import append_processing_notes, problem_counts, problem_messages
 from .quality import quality_summary
@@ -76,10 +77,28 @@ def add_selection(parser, *, quality=True):
     if quality:
         add_quality_exclusions(parser)
         parser.add_argument("--review-output", type=Path, help="Override the stage 05 directory for quality exclusions.")
-        parser.add_argument("--drop-bottom-fraction", type=float,
-                            help="Exclude the worst fraction of samples with usable alignment diagnostics.")
+        rule = parser.add_mutually_exclusive_group()
+        rule.add_argument("--drop-bottom-fraction", type=float,
+                          help="Exclude the worst fraction of samples with usable alignment diagnostics.")
+        add_metric_tails(rule, "--drop-metric-tails")
         parser.add_argument("--percentile-group", choices=("speaker", "subset", "language"),
-                            help="Apply the fraction separately to each group.")
+                            help="Apply the quality rule separately to each group.")
+
+
+def add_metric_tails(parser, option):
+    parser.add_argument(option, nargs="?", const="auto", metavar="FILE",
+                        help="Flag scores below any independent metric cutoff. Optionally supply a preview or policy JSON.")
+
+
+def metric_tails(value, group_by):
+    if value is None:
+        return None
+    if value == "auto":
+        return MetricTails()
+    data = json.loads(Path(value).read_text(encoding="utf-8-sig"))
+    if isinstance(data, dict) and data and set(data) <= {"min_samples", "min_gaps"}:
+        return MetricTails(**data)
+    return MetricTails.from_preview(data, group_by=group_by)
 
 
 def add_quality_exclusions(parser):
@@ -124,9 +143,10 @@ def pipeline(args):
 
 
 def criteria(args):
+    group = getattr(args, "percentile_group", None)
     return Selection(args.sample, args.speaker, args.subset, args.language, args.status,
                      drop_bottom_fraction=getattr(args, "drop_bottom_fraction", None),
-                     percentile_group=getattr(args, "percentile_group", None),
+                     percentile_group=group, drop_metric_tails=metric_tails(getattr(args, "drop_metric_tails", None), group),
                      quality_exclusions=dict(getattr(args, "exclude_quality", [])))
 
 

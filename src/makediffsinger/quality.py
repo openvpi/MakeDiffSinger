@@ -8,7 +8,7 @@ from tempfile import TemporaryDirectory
 
 import numpy as np
 
-from .selection import QUALITY_METRICS, current_score, quality_cutoff, rank_quality, rank_quality_groups, select
+from .selection import QUALITY_METRICS, current_score, quality_cutoff, quality_groups, rank_quality, select
 from .backends.tifa_statistics import statistics_session
 from .catalog import sample_dataset
 
@@ -55,18 +55,22 @@ def quality_summary(annotations, *, keep_input_order=False, tifa_repo=None):
                                "affected_samples": sum(value > 0 for value in skipped), "total": sum(skipped)}}
 
 
-def quality_tail_summary(annotations, criteria, *, bands=10, preview_fraction=None, tifa_repo=None):
+def quality_tail_summary(annotations, criteria, *, bands=10, preview_fraction=None, preview_metric_tails=None,
+                         tifa_repo=None):
     """Summarize rank bands and optionally preview the normal exclusion rule."""
     if bands < 1:
         raise ValueError("The number of rank bands must be positive.")
-    criteria = replace(criteria, drop_bottom_fraction=None)
+    if preview_fraction is not None and preview_metric_tails is not None:
+        raise ValueError("Choose either a bottom fraction or independent metric tails.")
+    criteria = replace(criteria, drop_bottom_fraction=None, drop_metric_tails=None)
     scope = select(annotations, criteria)
     fields = ("num_skipped_tokens", *QUALITY_METRICS)
     if preview_fraction is not None and not 0 <= preview_fraction < 1:
         raise ValueError("Preview fraction must be in [0, 1).")
 
     groups = []
-    for group, ranked, unavailable in rank_quality_groups(scope.annotations, criteria.percentile_group, tifa_repo=tifa_repo):
+    partitions = quality_groups(scope.annotations, criteria.percentile_group, preview_metric_tails, tifa_repo=tifa_repo)
+    for group, ranked, unavailable, failures, details in partitions:
         size = len(ranked)
         band_count = min(size, bands)
         rows = []
@@ -81,6 +85,12 @@ def quality_tail_summary(annotations, criteria, *, bands=10, preview_fraction=No
             rows.append({"first_rank": start + 1, "last_rank": end, "metrics": metrics})
         result = {"group": group, "eligible": size,
                   "unavailable": dict(Counter(item["reason"] for item in unavailable)), "bands": rows}
+        if failures is not None:
+            result.update(details)
+            result["preview"] = {"ranked_excluded": len(failures), "unranked_retained": len(unavailable),
+                                 "retained": size - len(failures) + len(unavailable),
+                                 "selected": [{"key": a.key, "rank": rank, "failed_metrics": failures[a.key]}
+                                              for rank, a in enumerate(ranked, 1) if a.key in failures]}
         if preview_fraction is not None:
             cutoff = quality_cutoff(size, preview_fraction)
             result["preview"] = {"ranked_excluded": cutoff,
@@ -94,8 +104,11 @@ def quality_tail_summary(annotations, criteria, *, bands=10, preview_fraction=No
         groups.append(result)
 
     report = {"scope": scope.criteria, "population": len(scope.annotations), "groups": groups}
-    if preview_fraction is not None:
-        report["preview"] = {"fraction": preview_fraction, **{
+    if preview_metric_tails is not None:
+        report["group_by"] = criteria.percentile_group
+    if preview_fraction is not None or preview_metric_tails is not None:
+        mode = {"fraction": preview_fraction} if preview_metric_tails is None else {"mode": "metric_tails"}
+        report["preview"] = {**mode, **{
             field: sum(group["preview"][field] for group in groups)
             for field in ("ranked_excluded", "unranked_retained", "retained")}}
     return report

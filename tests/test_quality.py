@@ -12,6 +12,7 @@ from scripts.report import main as report_main
 from scripts.review_pack import main as review_main
 from makediffsinger.review import make_pending_review_pack, make_review_pack, sync_quality_review
 from makediffsinger.quality import quality_summary, write_overview
+from makediffsinger.metric_tails import MetricTails
 from makediffsinger.backends import protocol
 from makediffsinger.backends.tifa_statistics import pronunciation_records
 from makediffsinger.selection import QUALITY_METRICS, QualityRule, Selection, rank_quality, select, select_quality
@@ -123,6 +124,20 @@ def test_zero_skips_cannot_promote_a_good_first_sample(annotation, tifa_repo):
     for rows in (items, items[::-1]):
         ranked, unavailable = rank_quality(rows)
         assert ranked == [items[1], items[2], items[0]] and not unavailable
+
+
+def test_metric_tail_can_retain_tifa_rank_one_and_flag_rank_two(annotation, tifa_repo):
+    rows = scored(annotation, [.78, .59] + [.80] * 22)
+    for i, row in enumerate(rows):
+        row.quality.update(agreement=.9979 if i == 0 else .9995, determinacy=.91, monotonicity=.95)
+    ranked, _ = rank_quality(rows)
+    assert ranked[:2] == rows[:2]
+    by_rank = select(rows, Selection(drop_bottom_fraction=.05))
+    by_metric = select(rows, Selection(drop_metric_tails=MetricTails()))
+    assert by_rank.quality_removed == rows[:1]
+    assert by_metric.quality_removed == rows[1:2]
+    assert by_metric.excluded[0]["rank"] == 2
+    assert by_metric.excluded[0]["failed_metrics"] == {"confidence": .59}
 
 
 def test_write_overview_uses_one_native_pass_even_with_ties(tmp_path, annotation, tifa_repo):

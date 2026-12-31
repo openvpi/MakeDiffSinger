@@ -52,10 +52,14 @@ def execute(args):
                               copy_audio=not args.no_audio, criteria=criteria(args), review_output=review,
                               tifa_repo=resources.tifa_repo)
     summary = {"output": str(args.output), "samples": len(result["selected"]), "excluded": len(result["excluded"])}
-    if args.drop_bottom_fraction is not None or args.exclude_quality:
-        info = {"fraction": args.drop_bottom_fraction or 0.0, "group_by": args.percentile_group,
-                "excluded": [row for row in result["excluded"] if row["reason"] in {"bottom_quality_fraction", "annotation_defect"}]}
-        if args.drop_bottom_fraction:
+    if args.drop_bottom_fraction is not None or args.drop_metric_tails is not None or args.exclude_quality:
+        reasons = {"bottom_quality_fraction", "annotation_defect", "metric_tail"}
+        info = {"group_by": args.percentile_group, "excluded": [r for r in result["excluded"] if r["reason"] in reasons]}
+        if args.drop_metric_tails is None:
+            info["fraction"] = args.drop_bottom_fraction or 0.0
+        else:
+            info["mode"] = "metric_tails"
+        if args.drop_bottom_fraction or args.drop_metric_tails is not None:
             step, = result["selection_details"]["quality_steps"]
             info.update(eligible=step["eligible"], groups=step["groups"])
         if info["excluded"]:
