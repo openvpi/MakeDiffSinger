@@ -12,7 +12,13 @@ from ..review import quality_review_directory, sync_quality_review
 from ..selection import Selected, select
 from ..types import check_identity
 from ..validation import note_slurs, require_valid
-from ..timing import DEFAULT_GAME_GRID, align_tiers, audio_warning, covered_frames
+from ..timing import DEFAULT_GAME_GRID, align_tiers, audio_warning, covered_frames, delivery_edges
+
+
+def _durations(intervals, layer):
+    # align_tiers has already made the intervals continuous and matched syllable onsets.
+    edges = delivery_edges([0., *(i.end for i in intervals)], layer)
+    return " ".join(str(b - a) for a, b in zip(edges, edges[1:]))
 
 
 def transcription(annotation, profiles=None, *, game_grid=None, audio_seconds=None):
@@ -39,10 +45,10 @@ def transcription(annotation, profiles=None, *, game_grid=None, audio_seconds=No
     return {
         "name": annotation.sample.id,
         "ph_seq": " ".join(i.label for i in phones),
-        "ph_dur": " ".join(format(i.duration, ".17g") for i in phones),
+        "ph_dur": _durations(phones, "phones"),
         "ph_num": " ".join(str(s.phone_count) for s in syllables),
         "note_seq": " ".join(i.label for i in notes),
-        "note_dur": " ".join(format(i.duration, ".17g") for i in notes),
+        "note_dur": _durations(notes, "notes"),
         "note_slur": " ".join(map(str, note_slurs(annotation, syllables))),
     }
 

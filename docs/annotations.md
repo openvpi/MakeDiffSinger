@@ -29,13 +29,19 @@ Each syllable continues to the next onset. Multiple notes inside it form a slur.
 
 Source slices use original-rate sample indices [start_sample, end_sample). Resampling is a model-input operation and does not replace source recordings.
 
-The forced aligner's configuration determines alignment frame times. The note extractor uses integer frame counts to avoid accumulating float32 duration drift. The annotation also retains raw model durations, presence, and MIDI scores. Integer cents in editable note labels do not replace the raw numeric pitch record.
+Annotation and syllable boundaries are absolute seconds from the start of the clip. Each model uses its own hop size and sample rate when mapping between these times and model frames. The note extractor counts frames on its own clock to avoid accumulating float32 duration drift. The in-memory result retains raw model durations, presence, and MIDI scores separately from the editable note labels.
 
 Hand-edited TextGrids can use arbitrary timestamps. Phones supply the timing. Each interior pronunciation-group boundary selects the nearest phone boundary at any distance, with ties going to the earlier boundary. Consecutive selected boundaries identify the phones owned by the group. Two edges selecting the same boundary leave an empty group and produce a diagnostic. Written text uses the same mapping when its segmentation fits the phones.
 
 Syllable-to-note matching uses an ordered assignment within `boundary_tolerance_ms` (default 10 ms). This setting also applies to tier endpoints and local frame collisions. Each tier joins consecutive intervals within 1 ms. Audio duration differences above `audio_warning_ms` (default 10 ms) produce a warning. Both settings take integer milliseconds.
 
 Constrained note extraction uses the labelled duration covered by the WAV, rounded to the nearest model frame. It projects cumulative boundaries once and reserves a positive interval on each tier. Shared boundaries retain a common frame. If a cluster cannot fit within the available local frames, the item diagnostic identifies the timing conflict. Only the input buffer receives padding for frame rounding and feature extraction. The saved frame clock uses the model's exact hop size and sample rate, including fractional-millisecond steps. Source audio and slicing markers retain their original sample coordinates.
+
+### Delivery precision
+
+Final and review TextGrids write all `xmin` and `xmax` values in seconds with three decimal places. The writer resolves sub-nanosecond noise at the same precision as the layer signatures, then rounds absolute boundaries to the nearest millisecond. A half millisecond rounds up. If two consecutive boundaries on one tier would collapse, the writer reports the affected layer and interval before replacing the file.
+
+Reading a TextGrid preserves the precision supplied in the file, including legacy timestamps. In-memory annotations, intermediate alignments in `.work/fa`, retry candidates and JSON checkpoints keep their working precision. Rounding for delivery leaves source sample indices, model settings and quality scores unchanged.
 
 ## Files
 
@@ -69,7 +75,7 @@ Imported `ph_num` follows the ordered phone labels across timing edits. After se
 
 ## DiffSinger compilation
 
-Every training CSV has `name`, `ph_seq`, `ph_dur`, `ph_num`, `note_seq`, `note_dur`, and `note_slur`. Compilation requires usable phone timings, syllable grouping, and note labels. Durations use full floating-point text precision.
+Every training CSV has `name`, `ph_seq`, `ph_dur`, `ph_num`, `note_seq`, `note_dur`, and `note_slur`. Compilation requires usable phone timings, syllable grouping, and note labels. Both duration columns use seconds with three decimal places. The exporter subtracts adjacent rounded absolute boundaries so that phones and notes sharing a syllable sum to the same duration in milliseconds. For a hop of 256 samples at 44.1 kHz, the first three frame boundaries after zero are `0.006`, `0.012` and `0.017` seconds. The corresponding lengths are `0.006 0.006 0.005`. The importer also accepts older duration strings with more digits.
 
 Each subset contains `transcriptions.csv` and, for an audio export, `wavs/`. Subsets are named for the primary language, with `und` for annotations lacking language metadata. With multiple identified speakers, all subsets use `SPEAKER/LANGUAGE/`, including `unknown/LANGUAGE/` for unassigned speakers. The export records any filename suffixes needed to resolve collisions after regrouping.
 

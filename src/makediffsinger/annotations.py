@@ -9,7 +9,7 @@ from pathlib import Path
 import textgrid
 
 from .types import Annotation, Interval
-from .timing import JOIN_TOLERANCE_MS, near, tier_edges, tolerance
+from .timing import JOIN_TOLERANCE_MS, delivery_edges, delivery_time, near, tier_edges, tolerance
 
 TIERS = ("texts", "words", "phones", "notes")
 
@@ -57,14 +57,20 @@ def tier_signatures(tiers: dict[str, list[Interval]]) -> dict[str, str]:
     ).encode("utf-8")).hexdigest() for name, items in tiers.items()}
 
 
-def write_textgrid(annotation: Annotation, path: str | Path) -> None:
-    grid = textgrid.TextGrid(minTime=0, maxTime=annotation.duration)
+def write_textgrid(annotation: Annotation, path: str | Path, *, intermediate=False) -> None:
+    """Write millisecond timestamps, retaining full seconds for private model inputs."""
+    lower, upper = 0., annotation.duration
+    if not intermediate:
+        lower, upper = delivery_time(lower), delivery_time(upper)
+    grid = textgrid.TextGrid(minTime=lower, maxTime=upper)
     for name in TIERS:
         if name not in annotation.tiers:
             continue
-        tier = textgrid.IntervalTier(name, minTime=0, maxTime=annotation.duration)
+        tier = textgrid.IntervalTier(name, minTime=lower, maxTime=upper)
         intervals = annotation.tiers[name]
         edges = tier_edges(intervals, annotation.duration, tolerance(annotation))
+        if not intermediate:
+            edges = delivery_edges(edges, name)
         for start, end, item in zip(edges, edges[1:], intervals):
             tier.add(start, end, item.label)
         grid.append(tier)
@@ -73,7 +79,7 @@ def write_textgrid(annotation: Annotation, path: str | Path) -> None:
 
 def read_textgrid(path: str | Path, tier_map: dict[str, str] | None = None) -> tuple[float, dict]:
     grid = textgrid.TextGrid(strict=False)
-    # The reader calls round(float, ndigits); preserve the serialized model clock.
+    # Preserve the original precision of external, legacy and intermediate inputs.
     try:
         grid.read(str(path), round_digits=sys.maxsize)
     except (textgrid.exceptions.TextGridError, AttributeError, IndexError) as exc:

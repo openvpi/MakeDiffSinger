@@ -2,6 +2,7 @@
 
 from bisect import bisect_left, bisect_right
 from dataclasses import replace
+from decimal import Decimal, ROUND_HALF_UP
 import math
 
 import numpy as np
@@ -14,6 +15,7 @@ AUDIO_WARNING_MS = 10
 JOIN_TOLERANCE_MS = 1
 # Defaults of GAME's features schema for standalone conversion without a checkpoint.
 DEFAULT_GAME_GRID = {"hop_size": 441, "sample_rate": 44100}
+_MILLISECOND = Decimal("0.001")
 
 
 def milliseconds(value):
@@ -68,6 +70,25 @@ def tier_edges(tier, duration, endpoint_ms=JOIN_TOLERANCE_MS):
         raise ValueError(f"Tier ends at {edges[-1]:.6f} s, expected {duration:.6f} s.")
     edges[-1] = duration
     return edges
+
+
+def delivery_time(seconds):
+    """Round an absolute time only at the output boundary, in decimal seconds."""
+    if not math.isfinite(seconds):
+        raise ValueError("Delivery times must be finite.")
+    # Ignore binary noise at half milliseconds (e.g. 11 * .0075) at the
+    # same precision as layer signatures. Keep the original seconds in memory.
+    return Decimal(str(round(seconds, 9))).quantize(_MILLISECOND, rounding=ROUND_HALF_UP)
+
+
+def delivery_edges(edges, layer):
+    """Quantize shared boundaries, never individual durations or model inputs."""
+    rounded = [delivery_time(t) for t in edges]
+    for i, (a, b) in enumerate(zip(rounded, rounded[1:])):
+        if b <= a:
+            raise ValueError(f"{layer} interval {i + 1} ({edges[i]:.9f}–{edges[i + 1]:.9f} s) "
+                             "collapses at 1 ms precision.")
+    return rounded
 
 
 def phone_ownership(group_edges, phone_edges):
@@ -140,15 +161,18 @@ def frame_coordinates(layers, timestep, end_frame, tolerance_ms):
             raise ValueError(f"Cannot preserve positive {tiers} intervals near {t * 1000:.2f} ms "
                              f"within {tolerance_ms} ms on the {end_frame}-frame audio grid.")
         latest[t] = upper
+    # Evaluate absolute seconds on this model's clock. A binary product like
+    # 191 * .01 would otherwise change an unchanged 1.91 s edge on a rerun.
+    step_seconds = Decimal(str(timestep))
     lower, required, frames = 0, {}, {}
     for t in times:
         lower = max(lower, required.get(t, 0), targets[t] - slack)
         frame = min(latest[t], max(lower, targets[t]))
-        frames[t] = frame * timestep
+        frames[t] = float(frame * step_seconds)
         for right in successors[t]:
             required[right] = max(required.get(right, 0), frame + 1)
         lower = frame
-    frames[times[-1]] = end_frame * timestep
+    frames[times[-1]] = float(end_frame * step_seconds)
     return frames
 
 

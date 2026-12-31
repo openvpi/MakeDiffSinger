@@ -293,27 +293,32 @@ def _write_asset(annotation, root, batch, overwrite, replace_edited, archive_fa)
         existing_metadata = json.loads(sidecar.read_text(encoding="utf-8"))
         if not isinstance(existing_metadata, dict) or existing_metadata.get("format") != "makediffsinger.annotation":
             raise FileExistsError(f"Unrelated source JSON would be overwritten: {sidecar}")
+    protected = {}
     if path.exists():
         if not overwrite:
             raise FileExistsError(path)
         existing = read_annotations(path)
+        existing_signatures = tier_signatures(existing.tiers)
         expected = annotation.provenance.get("_loaded_signatures")
-        if annotation.provenance.get("_loaded_path") == str(path) and expected != tier_signatures(existing.tiers):
+        if annotation.provenance.get("_loaded_path") == str(path) and expected != existing_signatures:
             raise RuntimeError(f"Annotation changed since it was read: {path}")
-        incoming = tier_signatures(annotation.tiers)
-        replaced_edits = [layer for layer in existing.edited_layers
-                          if incoming.get(layer) != tier_signatures(existing.tiers).get(layer)]
-        if replaced_edits and not replace_edited:
-            raise RuntimeError(f"Refusing to replace edited layers {replaced_edits} in {path}.")
+        if not replace_edited:
+            protected = {layer: existing_signatures.get(layer) for layer in existing.edited_layers}
     if annotation.sample.audio.waveform is not None:
         annotation.sample = _persist_buffer(annotation.sample, root)
     temporary = path.with_name(path.name + ".tmp")
     temporary_pfml = pfml_path.with_suffix(".pfml.tmp") if pfml else None
     metadata = annotation_to_dict(annotation, include_tiers=False)
     json.dumps(metadata, ensure_ascii=False, allow_nan=False)
-    write_textgrid(annotation, temporary)
+    write_textgrid(annotation, temporary, intermediate=path.relative_to(batch.root).parts[0] == ".work")
     _, serialized_tiers = read_textgrid(temporary)
     metadata["tier_signatures"] = tier_signatures(serialized_tiers)
+    # Compare the actual representation on disk, including output rounding.
+    replaced_edits = [layer for layer, signature in protected.items()
+                      if metadata["tier_signatures"].get(layer) != signature]
+    if replaced_edits:
+        temporary.unlink()
+        raise RuntimeError(f"Refusing to replace edited layers {replaced_edits} in {path}.")
     if temporary_pfml:
         temporary_pfml.write_text(pfml.rstrip("\n") + "\n", encoding="utf-8")
     temporary.replace(path)

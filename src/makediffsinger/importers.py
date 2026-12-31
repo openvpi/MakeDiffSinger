@@ -1,6 +1,8 @@
 """Explicit source mappings; importing labels never starts inference."""
 
 import csv
+from decimal import Decimal
+import math
 from pathlib import Path
 
 from .annotations import TIERS, tier_signatures
@@ -30,12 +32,15 @@ def import_intervals(sample: Sample, duration: float, tiers: dict, *, origin: st
 def _intervals(labels, durations):
     if len(labels) != len(durations) or not labels:
         raise ValueError("Labels and durations must be nonempty sequences of the same length.")
-    result, cursor = [], 0.0
+    # Accumulate decimal CSV lengths before converting each absolute edge to
+    # seconds. Repeated additions to an already rounded float drift on long rows.
+    result, cursor = [], Decimal(0)
     for label, duration in zip(labels, durations):
-        if duration <= 0:
-            raise ValueError("Nonpositive source durations need review; they are not fabricated into intervals.")
-        result.append(Interval(cursor, cursor + duration, label))
-        cursor += duration
+        if not math.isfinite(duration) or duration <= 0:
+            raise ValueError("Source durations must be finite and positive.")
+        start = cursor
+        cursor += Decimal(str(duration))
+        result.append(Interval(float(start), float(cursor), label))
     return result
 
 
